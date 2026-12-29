@@ -21,4 +21,22 @@ class Tests(unittest.TestCase):
     def test_merge_preserves_existing(self):
         i,_=sync.parse_ustep(self.url,*self.fixture());i['description']='Previously independently verified detail';i['id']='manual-1';j,_=sync.parse_ustep(self.url,*self.fixture());res=sync.merge({'items':[i]},[j],self.hosts);self.assertEqual(len(res),1);self.assertEqual(res[0]['id'],'manual-1');self.assertEqual(res[0]['description'],'Previously independently verified detail');self.assertEqual(sync.merge({'items':[i]},[],self.hosts)[0]['id'],'manual-1')
     def test_unstructured_notice_withhold(self):self.assertIsNone(sync.parse_board('https://mobility.ulsan.ac.kr/mobility/5882?action=view&no=123','대회 참여자 모집','모집대상 울산대 재학생\n신청기간 추후 안내','학부')[0])
+    def test_discovery_not_starved(self):
+        c,_=self.fixture();cards=[(self.url.replace('1005',str(1100+i)),c) for i in range(85)]
+        known={sync.canonical(url):{} for url,_ in cards[:60]}
+        selected=sync.prioritize_cards(cards,known,64)
+        self.assertEqual(len(selected),64)
+        self.assertEqual(len({sync.canonical(url) for url,_ in selected}),64)
+        self.assertEqual(sum(sync.canonical(url) not in known for url,_ in selected),25)
+        self.assertEqual(len(sync.prioritize_cards(cards[:48],known,64)),48)
+    def test_ended_activity_not_discovered(self):
+        c,b=self.fixture()
+        c=c.replace('2027.01.04(월) ~ 2027.01.08(금)','2026.12.10(목) ~ 2026.12.11(금)')
+        self.assertEqual(sync.prioritize_cards([(self.url,c)],{},64),[])
+    def test_upcoming_start(self):
+        c,b=self.fixture()
+        b=b.replace('2026.12.22.(화) 12:00','2026.12.30.(수) 12:00')
+        i,_=sync.parse_ustep(self.url,c,b)
+        self.assertEqual(i['status'],'upcoming')
+        self.assertEqual(i['startAt'],'2026-12-30T12:00:00+09:00')
 if __name__=='__main__':unittest.main()

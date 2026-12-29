@@ -33,6 +33,8 @@
   "allowed_hosts": [
     "ulsan.ac.kr"
   ],
-  "max_details_per_run": 42,
-  "max_listing_pages": 8
+  "max_details_per_run": 100,
+  "max_listing_pages": 12,
+  "max_ustep_details_per_run": 64,
+  "max_board_details_per_source": 5
 }

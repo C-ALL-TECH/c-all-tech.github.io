@@ -71,6 +71,25 @@ def nearby(ls,label,count=3):
         if rx.match(l):return ' '.join(ls[i:i+count])
     return ''
 
+def active_card(card):
+    ds=date_values(card)
+    return not (len(ds)>=4 and (ds[1][0]<NOW or ds[3][0]<NOW))
+
+def prioritize_cards(cards,known,limit):
+    # A large queue must never starve discoveries behind already-known records.
+    active=[(url,card) for url,card in cards if (t:=title_from_card(card)) and RELEVANT.search(t) and not EXCLUDE.search(t) and active_card(card)]
+    fresh=[p for p in active if canonical(p[0]) not in known]
+    existing=[p for p in active if canonical(p[0]) in known]
+    if len(active)<=limit:return existing+fresh
+    def rotated(seq):
+        if not seq:return seq
+        n=NOW.date().toordinal()%len(seq)
+        return seq[n:]+seq[:n]
+    # Reserve at least half for discovery, but refresh known items every day as capacity allows.
+    kept=rotated(existing)[:min(len(existing),limit//2)]
+    new=rotated(fresh)[:limit-len(kept)]
+    return kept+new+rotated(existing)[len(kept):len(kept)+max(0,limit-len(kept)-len(new))]
+
 def status_for(start,end,count):
     if end<NOW:return 'closed'
     if start>NOW:return 'upcoming'
@@ -134,7 +153,7 @@ def parse_ustep(url,card,body,host='울산대학교 U-STEP'):
     audience=eligibility_ustep(ls)
     if audience is None:return None,'대상 학년·학과 범위 확인 필요'
     c=count_from(card); st=status_for(start,end,c)
-    item={'id':stable_id(url),'category':classify(t),'title':t,'subtitle':'학교 공식 비교과 모집','deadline':iso(end),'period':clean(op.removeprefix('운영 기간').strip(' :')),'audience':audience,'description':'신청 자격, 활동 세부 내용 및 준비 사항은 원문에서 확인해주세요.','availability':public_count(c),'status':st,'url':url,'host':host}
+    item={'id':stable_id(url),'category':classify(t),'title':t,'subtitle':'학교 공식 비교과 모집','deadline':iso(end),'startAt':iso(start),'period':clean(op.removeprefix('운영 기간').strip(' :')),'audience':audience,'description':'신청 자격, 활동 세부 내용 및 준비 사항은 원문에서 확인해주세요.','availability':public_count(c),'status':st,'url':url,'host':host}
     if not exact:item['deadlineLabel']=f'{day(end)} · 마감 시간 확인 필요'
     return item,''
 
@@ -150,7 +169,7 @@ def parse_board(url,title,body,host):
     if re.search(r'전공|학부|학과|트랙|대학원',audience) and not re.search(r'전체|무관|학부생|공학계열',audience):return None,'제한 대상 확인 필요'
     op=nearby(ls,r'(?:■\s*|\d+\.\s*)?(?:교육|행사|운영|활동|대회)\s*기간',2)
     if not op:return None,'활동 일정 확인 필요'
-    item={'id':stable_id(url),'category':classify(title),'title':title,'subtitle':'학교 공식 모집 공고','deadline':iso(end),'period':op,'audience':audience,'description':' 세부 내용·신청 방식·제한 사항은 공식 공고를 확인해주세요.'.strip(),'availability':'정원·신청 인원 확인 필요 — 공식 공고 확인','status':status_for(start,end,None),'url':url,'host':host}
+    item={'id':stable_id(url),'category':classify(title),'title':title,'subtitle':'학교 공식 모집 공고','deadline':iso(end),'startAt':iso(start),'period':op,'audience':audience,'description':' 세부 내용·신청 방식·제한 사항은 공식 공고를 확인해주세요.'.strip(),'availability':'정원·신청 인원 확인 필요 — 공식 공고 확인','status':status_for(start,end,None),'url':url,'host':host}
     if not exact:item['deadlineLabel']=f'{day(end)} · 마감 시간 확인 필요'
     return item,''
 
@@ -220,7 +239,7 @@ def board_candidates(board,hosts):
         href=loc.get('href') or ''; title=clean(loc.text_content())
         if not title or not RELEVANT.search(title) or EXCLUDE.search(title):continue
         url=u.urljoin(board['url'],href)
-        if not allowed(url,hosts) or not re.search(r'(action=view|[?&]no=|/notice/view|/notices/\d+|[?&](?:boardIdx|nttId|boardSeq)=)',url,re.I):continue
+        if not allowed(url,hosts) or not re.search(r'(action=view|[?&]no=|/notice/view|/notices/\d+|/prog-notice-view\?idx=|[?&](?:boardIdx|nttId|boardSeq)=)',url,re.I):continue
         ans.append((url,title))
         if len(ans)>=10:break
     return ans
@@ -232,7 +251,7 @@ def merge(board,found,hosts):
         if key in old:
             prev=old[key]
             # Keep separately verified richer text/eligibility, but make a newly observed deadline and counts current.
-            prev.update({k:item[k] for k in ('deadline','period','status','availability') if k in item})
+            prev.update({k:item[k] for k in ('deadline','startAt','period','status','availability') if k in item})
             if item.get('deadlineLabel'):prev['deadlineLabel']=item['deadlineLabel']
             else:prev.pop('deadlineLabel',None)
             if prev['id'].startswith('auto-'):prev.update(item)
@@ -250,21 +269,22 @@ def main():
         try:found.append(validate(i,hosts))
         except Exception as e:errors.append({'source':'manual approvals','reason':str(e)})
     budget=args.max_details or cfg['max_details_per_run']
+    run_deadline=time.monotonic()+11*60
     known={canonical(i['url']):i for i in old['items']}
     try:
         with sync_playwright() as p:
             browser=p.chromium.launch(headless=True, **({'executable_path':args.browser_executable} if args.browser_executable else {}))
             page=browser.new_page(user_agent=UA)
-            cards=get_ustep_cards(page,cfg['ustep'],hosts,cfg['max_listing_pages']);successful+=1
+            cards=get_ustep_cards(page,cfg['ustep'],hosts,cfg['max_listing_pages'])
             if not cards:raise RuntimeError('목록 항목 없음')
-            cards.sort(key=lambda pair:canonical(pair[0]) not in known)
-            ustep_budget=min(24,budget//2+1)
-            for url,card in cards:
-                if ustep_budget<=0:break
-                t=title_from_card(card);ds=date_values(card)
-                if not t or EXCLUDE.search(t) or not RELEVANT.search(t):continue
-                if len(ds)>=4 and ds[1][0]<NOW:continue
-                budget-=1;ustep_budget-=1
+            successful+=1
+            ustep_budget=min(cfg.get('max_ustep_details_per_run',64), max(0,budget-len(cfg['boards'])*3))
+            chosen=prioritize_cards(cards,known,ustep_budget)
+            for url,card in chosen:
+                if time.monotonic()>run_deadline:
+                    errors.append({'source':cfg['ustep'],'reason':'이번 회차 실행 제한 도달, 다음 회차에서 재확인'});break
+                t=title_from_card(card)
+                budget-=1
                 try:
                     safe_visit(page,url,hosts);page.get_by_text('신청 기간',exact=True).wait_for(timeout=12000)
                     page.get_by_role('link',name='프로그램 개요',exact=True).click(timeout=10000);time.sleep(1)
@@ -275,13 +295,13 @@ def main():
             browser.close()
     except Exception as e:errors.append({'source':cfg['ustep'],'reason':'U-STEP 브라우저 확인 실패 (기존 자료 유지)'})
     for board in cfg['boards']:
-        if budget<=0:break
+        if budget<=0 or time.monotonic()>run_deadline:break
         try:
             candidates=board_candidates(board,hosts)
             if not candidates:errors.append({'source':board['url'],'reason':'활동 공고 목록 확인 필요'});continue
             successful+=1
-            for url,t in candidates[:3]:
-                if budget<=0:break
+            for url,t in candidates[:cfg.get('max_board_details_per_source',5)]:
+                if budget<=0 or time.monotonic()>run_deadline:break
                 budget-=1
                 try:
                     doc=get_html(url,hosts);item,reason=parse_board(url,t,plain_text(doc),board['name'])
@@ -290,7 +310,7 @@ def main():
                 except Exception as e:errors.append({'source':url,'reason':str(e)[:180]})
         except Exception as e:errors.append({'source':board['url'],'reason':str(e)[:180]})
     # No partial outage erases verified records. Update only after at least one genuine verified item.
-    out={'checkedAt':iso(NOW) if any(canonical(i['url']) not in {canonical(x['url']) for x in approvals} for i in found) else old['checkedAt'],'items':merge(old,found,hosts)}
+    out={'checkedAt':iso(NOW) if any(canonical(i['url']) not in {canonical(x['url']) for x in approvals} for i in found) else old['checkedAt'],'items':merge(old,found,hosts),'sourceHealth':{'checked':successful,'total':1+len(cfg['boards']),'issues':len(errors)}}
     report={'checkedAt':iso(NOW),'successfulSources':successful,'verifiedItems':len(found),'review':review,'errors':errors}
     print(json.dumps({'successfulSources':successful,'verifiedItems':len(found),'reviewCandidates':len(review),'errors':len(errors)},ensure_ascii=False))
     atomic(ROOT/'pending.json',report)
