@@ -1,0 +1,24 @@
+import datetime as dt, sys, unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import sync
+class Tests(unittest.TestCase):
+    def setUp(self): sync.NOW=dt.datetime(2026,12,29,10,tzinfo=sync.KST);self.hosts=['ulsan.ac.kr'];self.url='https://ustep.ulsan.ac.kr/home/sub/prog-detail?MA_IDX=837&SUB_IDX=1005'
+    def fixture(self,title='PASCAL Academy - 160h 단기 집중 과정',major='전체 학과',detail='울산대학교 재학생 2~4학년 대상 프로그램입니다.',closing='2026.12.31.(목) 18:00'):
+        card=f'D-2\n2026-겨울학기\n{title}\n신청: 2026.12.22(화) ~ 2026.12.31(목)\n운영: 2027.01.04(월) ~ 2027.01.08(금)\nAI-DX센터\n5 / 20명'
+        body=f'{title}\n모집대상\n전체 학생\n학년\n학과\n{major}\n신청 기간\n2026.12.22.(화) 12:00 ~ {closing}\n운영 기간\n2027.01.04.(월) 09:00 ~ 2027.01.08.(금) 18:00\n세부내용\n{detail}'
+        return card,body
+    def test_structured_ustep(self):
+        i,r=sync.parse_ustep(self.url,*self.fixture());self.assertEqual(r,'');self.assertEqual(i['deadline'],'2026-12-31T18:00:00+09:00');self.assertEqual(i['status'],'open');self.assertIn('2~4학년',i['audience']);self.assertIn('5/20명 신청',i['availability']);sync.validate(i,self.hosts)
+    def test_restricted_withhold(self):self.assertIsNone(sync.parse_ustep(self.url,*self.fixture(major='에너지화학공학부'))[0])
+    def test_body_conflict_withhold(self):self.assertIsNone(sync.parse_ustep(self.url,*self.fixture(detail='에너지화학공학부 재학생 2학년 대상'))[0])
+    def test_unknown_deadline_withhold(self):self.assertIsNone(sync.parse_ustep(self.url,*self.fixture(closing='미정'))[0])
+    def test_full_count(self):
+        c,b=self.fixture();i,_=sync.parse_ustep(self.url,c.replace('5 / 20명','20 / 20명'),b);self.assertEqual(i['status'],'full')
+    def test_expired_withhold(self):
+        c,b=self.fixture(closing='2026.12.28.(월) 18:00');self.assertIsNone(sync.parse_ustep(self.url,c,b)[0])
+    def test_no_wrong_domain(self):self.assertFalse(sync.allowed('https://ulsan.ac.kr.fake.example/a',self.hosts));self.assertFalse(sync.allowed('http://ustep.ulsan.ac.kr/a',self.hosts))
+    def test_merge_preserves_existing(self):
+        i,_=sync.parse_ustep(self.url,*self.fixture());i['description']='Previously independently verified detail';i['id']='manual-1';j,_=sync.parse_ustep(self.url,*self.fixture());res=sync.merge({'items':[i]},[j],self.hosts);self.assertEqual(len(res),1);self.assertEqual(res[0]['id'],'manual-1');self.assertEqual(res[0]['description'],'Previously independently verified detail');self.assertEqual(sync.merge({'items':[i]},[],self.hosts)[0]['id'],'manual-1')
+    def test_unstructured_notice_withhold(self):self.assertIsNone(sync.parse_board('https://mobility.ulsan.ac.kr/mobility/5882?action=view&no=123','대회 참여자 모집','모집대상 울산대 재학생\n신청기간 추후 안내','학부')[0])
+if __name__=='__main__':unittest.main()

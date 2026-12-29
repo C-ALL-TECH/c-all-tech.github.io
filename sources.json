@@ -1,0 +1,38 @@
+{
+  "ustep": "https://ustep.ulsan.ac.kr/home/sub/prog-list",
+  "boards": [
+    {
+      "name": "미래모빌리티공학부",
+      "url": "https://mobility.ulsan.ac.kr/mobility/5882"
+    },
+    {
+      "name": "기계공학부",
+      "url": "https://meuou.ulsan.ac.kr/meuou/2282"
+    },
+    {
+      "name": "공학교육혁신센터",
+      "url": "https://icee.ulsan.ac.kr/icee/4227"
+    },
+    {
+      "name": "메이커스페이스",
+      "url": "https://makerspace.ulsan.ac.kr/makerspace/4195"
+    },
+    {
+      "name": "SW중심대학사업단",
+      "url": "https://sw.ulsan.ac.kr/site/swulsan/notices"
+    },
+    {
+      "name": "산학연협력 U-NEXUS",
+      "url": "https://nexus.ulsan.ac.kr/home/board/notice?page=1"
+    },
+    {
+      "name": "교수학습개발센터 공지",
+      "url": "https://ustep.ulsan.ac.kr/home/sub/prog-notice-list"
+    }
+  ],
+  "allowed_hosts": [
+    "ulsan.ac.kr"
+  ],
+  "max_details_per_run": 42,
+  "max_listing_pages": 8
+}
