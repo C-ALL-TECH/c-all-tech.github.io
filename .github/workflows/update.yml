@@ -1,0 +1,78 @@
+name: Update C-ALL TECH activity board
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['index.html', 'board.json', 'approved.json', 'sync.py', 'sources.json', 'requirements.txt']
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: calltech-pages
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test parsing and safety
+        run: python -m unittest -v test_sync
+      - name: Install free scraper dependencies
+        run: pip install -r requirements.txt
+      - name: Prepare Chromium for public dynamic listings
+        continue-on-error: true
+        run: python -m playwright install --with-deps chromium
+      - name: Verify and merge official notices
+        id: sync
+        continue-on-error: true
+        run: python sync.py
+      - name: Report review candidates
+        if: always()
+        run: |
+          if [ -f pending.json ]; then
+            python report.py >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '수집 결과 없음. 이전 검증본 유지.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: official-notice-review
+          path: pending.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Preserve verified public data
+        if: steps.sync.outcome == 'success'
+        run: |
+          git add board.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'calltech-notice-bot'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Update verified public notices'
+          git push origin HEAD:main
+      - name: Package public board only
+        run: |
+          mkdir -p public
+          cp index.html board.json public/
+          touch public/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: prepare
+    steps:
+      - name: Deploy verified board
+        id: deployment
+        uses: actions/deploy-pages@v4
