@@ -39,4 +39,27 @@ class Tests(unittest.TestCase):
         i,_=sync.parse_ustep(self.url,c,b)
         self.assertEqual(i['status'],'upcoming')
         self.assertEqual(i['startAt'],'2026-12-30T12:00:00+09:00')
+    def test_body_dates_conflict(self):
+        c,b=self.fixture(detail="■ 교육 일시: 2027. 1. 3.(일) ~ 1. 8.(금), 총 21시간\n■ 신청 기간: 2026.12.22. ~ 2026.12.30.")
+        i,r=sync.parse_ustep(self.url,c,b)
+        self.assertEqual(r,'');self.assertIn('확인 필요',i['period']);self.assertIn('확인 필요',i['deadlineLabel']);self.assertEqual(i['deadline'],'2026-12-30T23:59:00+09:00')
+    def test_subprogram_title(self):
+        c,b=self.fixture(title='UCTL 우수사례 공모전');b=b.replace('신청 기간','카드뉴스\n신청 기간')
+        i,_=sync.parse_ustep(self.url,c,b)
+        self.assertTrue(i['title'].endswith('카드뉴스'))
+    def test_cross_link_period(self):
+        from lxml import html
+        doc=html.fromstring(f'<div><a href="{self.url.replace("&","&amp;")}">신청</a><p>신청 방법</p><p>가. 기간: 2026. 12. 29.(화) ~ 2027. 1. 20.(수)</p></div>')
+        pair=sync.linked_ustep_deadline(doc,sync.plain_text(doc),self.hosts)
+        self.assertEqual(pair[0],sync.canonical(self.url));self.assertEqual(pair[1][1].date(),dt.date(2027,1,20))
+    def test_preserves_earlier_secondary_deadline(self):
+        i,_=sync.parse_ustep(self.url,*self.fixture())
+        i['secondarySource']='https://international.ulsan.ac.kr/international/401?action=view&no=284540'
+        sync.deadline_evidence(i,dt.datetime(2026,12,30,23,59,tzinfo=sync.KST),False,'국제교류처')
+        j,_=sync.parse_ustep(self.url,*self.fixture())
+        row=sync.merge({'items':[i]},[j],self.hosts)[0]
+        self.assertEqual(row['deadline'],'2026-12-30T23:59:00+09:00');self.assertIn('재확인',row['dataWarning'])
+    def test_confirmed_close(self):
+        i,_=sync.parse_ustep(self.url,*self.fixture())
+        self.assertEqual(sync.merge({'items':[i]},[],self.hosts,[sync.canonical(self.url)])[0]['status'],'closed')
 if __name__=='__main__':unittest.main()

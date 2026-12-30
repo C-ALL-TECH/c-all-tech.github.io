@@ -73,7 +73,8 @@ def nearby(ls,label,count=3):
 
 def active_card(card):
     ds=date_values(card)
-    return not (len(ds)>=4 and (ds[1][0]<NOW or ds[3][0]<NOW))
+    # A same-day mismatch between activity end and registration end needs a detail check.
+    return not (len(ds)>=4 and (ds[1][0]<NOW or ds[3][0].date()<NOW.date()))
 
 def prioritize_cards(cards,known,limit):
     # A large queue must never starve discoveries behind already-known records.
@@ -122,6 +123,59 @@ def title_from_card(card):
         return l
     return ''
 
+def labeled_date_range(value):
+    # A missing year in the second date may be resolved only from an explicitly
+    # given first date in this same range; never infer a time or an unrelated date.
+    ds=date_values(value)
+    if len(ds)==2:return dates_between(value)
+    if len(ds)!=1:return None
+    m=DATE.search(value)
+    tail=value[m.end():] if m else ''
+    short=re.match(r'\s*[~～–-]\s*(\d{1,2})\s*[.월/\-]\s*(\d{1,2})(?:\s*[.일])?(?:\s*\([^)]{1,5}\))?',tail)
+    if not short:return None
+    first=ds[0][0];month,dom=map(int,short.groups())
+    try:
+        second=dt.datetime(first.year+(month<first.month),month,dom,23,59,tzinfo=KST)
+        start=first if ds[0][1] else first.replace(hour=0,minute=0)
+        if second<start or (second-NOW).days>400:return None
+        return start,second,False
+    except ValueError:return None
+
+def body_range(ls,pattern):
+    for l in ls:
+        m=re.match(r'^(?:[■□●•※]|[가-힣]\.|\d+\.)?\s*'+pattern+r'\s*[:：]\s*(.*)$',l)
+        if m:
+            d=labeled_date_range(m[1])
+            if d:return d
+    return None
+
+def detail_section(ls):
+    try:return ls[ls.index('세부내용')+1:]
+    except ValueError:return []
+
+def deadline_evidence(item,other_end,other_exact,label):
+    old=dt.datetime.fromisoformat(item['deadline'])
+    # A date-only statement cannot establish a conflicting hour on the same day.
+    if old.date()==other_end.date() and (not other_exact or old==other_end):return
+    earlier=min(old,other_end)
+    prior=item.get('deadlineLabel') or f'U-STEP {day(old)} {old:%H:%M}'
+    alternate=f'{label} {day(other_end)}'+(f' {other_end:%H:%M}' if other_exact else ' (시간 미공개)')
+    # Keep both source facts visible; the earlier deadline is for conservative sorting.
+    item['deadline']=iso(earlier)
+    item['deadlineLabel']=f'{prior} / {alternate} · 확인 필요'
+    msg='신청 마감 표기가 서로 다릅니다. 먼저 끝나는 일정 전에 공식 공고를 확인하세요.'
+    item['dataWarning']=(' '.join([item['dataWarning'],msg]) if item.get('dataWarning') and msg not in item['dataWarning'] else msg)
+    if earlier<NOW:item['status']='closed'
+
+def subprogram(ls,title):
+    for i,l in enumerate(ls):
+        if re.fullmatch(r'신청\s*기간',l) and i:
+            v=ls[i-1]
+            if v!=title and len(v)<=60 and not re.search(r'\d+\s*점|마일리지|^신청|^운영|^모집',v):
+                # Only explicit sub-program names placed directly before the application dates.
+                if re.search(r'수기|카드뉴스|영상|주차|반$|차수|분반|과정|[1-4]회차|특강|교육|캠프|프로그램',v):return v
+    return ''
+
 def eligibility_ustep(ls):
     target=val_after(ls,'모집대상'); major=val_after(ls,'학과'); grade=val_after(ls,'학년')
     if not target or major!='전체 학과':return None
@@ -149,12 +203,23 @@ def parse_ustep(url,card,body,host='울산대학교 U-STEP'):
     if end<NOW:return None,'종료'
     op=nearby(ls,r'운영\s*기간',2); od=date_values(op)
     if len(od)!=2:return None,'운영 기간 확인 필요'
-    if od[1][0]<NOW:return None,'활동 이미 종료'
+    details=detail_section(ls)
+    body_op=body_range(details,r'(?:교육|행사|활동|운영|대회)\s*(?:기간|일시|일정)')
+    if od[1][0].date()<NOW.date() and (not body_op or body_op[1]<NOW):return None,'활동 이미 종료'
     audience=eligibility_ustep(ls)
     if audience is None:return None,'대상 학년·학과 범위 확인 필요'
     c=count_from(card); st=status_for(start,end,c)
-    item={'id':stable_id(url),'category':classify(t),'title':t,'subtitle':'학교 공식 비교과 모집','deadline':iso(end),'startAt':iso(start),'period':clean(op.removeprefix('운영 기간').strip(' :')),'audience':audience,'description':'신청 자격, 활동 세부 내용 및 준비 사항은 원문에서 확인해주세요.','availability':public_count(c),'status':st,'url':url,'host':host}
+    sub=subprogram(ls,t)
+    title=t+(f' · {sub}' if sub and sub not in t else '')
+    item={'id':stable_id(url),'category':classify(t),'title':title,'subtitle':'학교 공식 비교과 모집','deadline':iso(end),'startAt':iso(start),'period':clean(op.removeprefix('운영 기간').strip(' :')),'audience':audience,'description':'신청 자격, 활동 세부 내용 및 준비 사항은 원문에서 확인해주세요.','availability':public_count(c),'status':st,'url':url,'host':host,'verifiedAt':iso(NOW)}
     if not exact:item['deadlineLabel']=f'{day(end)} · 마감 시간 확인 필요'
+    if body_op and (body_op[0].date()!=od[0][0].date() or body_op[1].date()!=od[1][0].date()):
+        item['period']=f'{day(body_op[0])}~{day(body_op[1])} (세부 안내) / {day(od[0][0])}~{day(od[1][0])} (U-STEP 표기) · 확인 필요'
+        item['dataWarning']='운영 기간 표기가 서로 다릅니다. 공식 세부 안내를 확인하세요.'
+    if od[1][0]<end and od[1][0].date()==end.date():
+        item['dataWarning']='운영 종료와 접수 마감 시간이 다릅니다. 접수 가능 여부를 원문에서 확인하세요.'
+    body_due=body_range(details,r'(?:신청|접수|모집)\s*기간')
+    if body_due:deadline_evidence(item,body_due[1],body_due[2],'세부 안내')
     return item,''
 
 def parse_board(url,title,body,host):
@@ -169,7 +234,7 @@ def parse_board(url,title,body,host):
     if re.search(r'전공|학부|학과|트랙|대학원',audience) and not re.search(r'전체|무관|학부생|공학계열',audience):return None,'제한 대상 확인 필요'
     op=nearby(ls,r'(?:■\s*|\d+\.\s*)?(?:교육|행사|운영|활동|대회)\s*기간',2)
     if not op:return None,'활동 일정 확인 필요'
-    item={'id':stable_id(url),'category':classify(title),'title':title,'subtitle':'학교 공식 모집 공고','deadline':iso(end),'startAt':iso(start),'period':op,'audience':audience,'description':' 세부 내용·신청 방식·제한 사항은 공식 공고를 확인해주세요.'.strip(),'availability':'정원·신청 인원 확인 필요 — 공식 공고 확인','status':status_for(start,end,None),'url':url,'host':host}
+    item={'id':stable_id(url),'category':classify(title),'title':title,'subtitle':'학교 공식 모집 공고','deadline':iso(end),'startAt':iso(start),'period':op,'audience':audience,'description':' 세부 내용·신청 방식·제한 사항은 공식 공고를 확인해주세요.'.strip(),'availability':'정원·신청 인원 확인 필요 — 공식 공고 확인','status':status_for(start,end,None),'url':url,'host':host,'verifiedAt':iso(NOW)}
     if not exact:item['deadlineLabel']=f'{day(end)} · 마감 시간 확인 필요'
     return item,''
 
@@ -177,6 +242,7 @@ def validate(item,hosts):
     required=('id','category','title','deadline','period','audience','description','status','url','host')
     if any(not isinstance(item.get(k),str) or not item[k].strip() for k in required):raise ValueError('필수 필드 누락')
     if item['category'] not in CATS or item['status'] not in STATUS or not allowed(item['url'],hosts):raise ValueError('공식 URL/분류/상태 오류')
+    if item.get('secondarySource') and not allowed(item['secondarySource'],hosts):raise ValueError('추가 공식 출처 URL 오류')
     if dt.datetime.fromisoformat(item['deadline']).utcoffset()!=dt.timedelta(hours=9):raise ValueError('KST 마감일 필요')
     if any(not isinstance(v,str) or len(v)>2000 for v in item.values()):raise ValueError('비정상 데이터')
     return item
@@ -229,7 +295,8 @@ def get_html(url,hosts):
 
 def plain_text(doc):
     # Only readable body text, retaining visible block boundaries; never use hidden APIs or script data.
-    for elem in doc.xpath('//br|//p|//div|//li|//tr|//h1|//h2|//h3|//td|//th'):
+    for elem in doc.xpath('//br|//p|//div|//li|//tr|//h1|//h2|//h3|//td|//th|//ol|//ul'):
+        elem.text='\n'+(elem.text or '')
         elem.tail='\n'+(elem.tail or '')
     return doc.text_content()
 
@@ -244,14 +311,44 @@ def board_candidates(board,hosts):
         if len(ans)>=10:break
     return ans
 
-def merge(board,found,hosts):
-    old={canonical(x['url']):x for x in board['items']}; seen=set()
+def linked_ustep_deadline(doc, text, hosts):
+    links=set()
+    for a in doc.xpath('//a[@href]'):
+        url=a.get('href','')
+        if allowed(url,hosts) and u.urlsplit(url).hostname=='ustep.ulsan.ac.kr' and '/prog-detail' in url:
+            links.add(canonical(url))
+    if len(links)!=1:return None
+    ls=lines(text)
+    d=body_range(ls,r'(?:신청|접수|모집)\s*기간')
+    if not d:
+        # Official pages commonly write "신청 방법" followed by "가. 기간:".
+        for i,l in enumerate(ls):
+            if re.fullmatch(r'(?:\d+\.\s*)?(?:신청|접수|모집)\s*방법',l):
+                d=body_range(ls[i+1:i+5],r'기간')
+                if d:break
+    return (next(iter(links)),d) if d else None
+
+def merge(board,found,hosts,closed=(),reviewed=()):
+
+    old={canonical(x['url']):dict(x) for x in board['items']}; seen=set()
+    for key in closed:
+        if key in old:old[key]['status']='closed'
+    for key in reviewed:
+        if key in old:old[key]['dataWarning']='최신 상세 조건을 모두 확인하지 못했습니다. 공식 공고를 확인하세요.'
     for item in found:
         validate(item,hosts);key=canonical(item['url']);seen.add(key)
         if key in old:
             prev=old[key]
             # Keep separately verified richer text/eligibility, but make a newly observed deadline and counts current.
-            prev.update({k:item[k] for k in ('deadline','startAt','period','status','availability') if k in item})
+            # A secondary official source that was checked previously must not silently
+            # disappear on a temporary failure. Keep the earlier deadline until resolved.
+            if prev.get('secondarySource') and not item.get('secondarySource'):
+                if dt.datetime.fromisoformat(prev['deadline'])<dt.datetime.fromisoformat(item['deadline']):
+                    item['deadline']=prev['deadline'];item['deadlineLabel']=prev.get('deadlineLabel','공식 마감 확인 필요')
+                item['secondarySource']=prev['secondarySource']
+                item['dataWarning']='이전 공식 안내와의 불일치 재확인 필요. 공식 공고를 확인하세요.'
+            prev.update({k:item[k] for k in ('deadline','startAt','period','status','availability','verifiedAt','dataWarning','secondarySource') if k in item})
+            if not item.get('dataWarning'):prev.pop('dataWarning',None)
             if item.get('deadlineLabel'):prev['deadlineLabel']=item['deadlineLabel']
             else:prev.pop('deadlineLabel',None)
             if prev['id'].startswith('auto-'):prev.update(item)
@@ -264,7 +361,7 @@ def main():
     ap=argparse.ArgumentParser();ap.add_argument('--dry-run',action='store_true');ap.add_argument('--max-details',type=int);ap.add_argument('--browser-executable');args=ap.parse_args()
     from playwright.sync_api import sync_playwright
     cfg=read(ROOT/'sources.json',{});hosts=cfg['allowed_hosts'];old=read(ROOT/'board.json',{'checkedAt':iso(NOW),'items':[]});found=[];review=[];errors=[];successful=0
-    approvals=read(ROOT/'approved.json',[])
+    approvals=read(ROOT/'approved.json',[]);closed=set();reviewed=set();cross_checks={}
     for i in approvals:
         try:found.append(validate(i,hosts))
         except Exception as e:errors.append({'source':'manual approvals','reason':str(e)})
@@ -290,7 +387,9 @@ def main():
                     page.get_by_role('link',name='프로그램 개요',exact=True).click(timeout=10000);time.sleep(1)
                     item,reason=parse_ustep(url,card,page.locator('body').inner_text())
                     if item:found.append(item)
-                    elif reason not in ('종료','활동 이미 종료'):review.append({'title':t,'url':url,'reason':reason,'source':'U-STEP'})
+                    elif reason in ('종료','활동 이미 종료'):closed.add(canonical(url))
+                    else:
+                        reviewed.add(canonical(url));review.append({'title':t,'url':url,'reason':reason,'source':'U-STEP'})
                 except Exception as e:errors.append({'source':url,'reason':str(e)[:180]})
             browser.close()
     except Exception as e:errors.append({'source':cfg['ustep'],'reason':'U-STEP 브라우저 확인 실패 (기존 자료 유지)'})
@@ -304,13 +403,20 @@ def main():
                 if budget<=0 or time.monotonic()>run_deadline:break
                 budget-=1
                 try:
-                    doc=get_html(url,hosts);item,reason=parse_board(url,t,plain_text(doc),board['name'])
-                    if item:found.append(item)
-                    elif reason!='종료':review.append({'title':t,'url':url,'reason':reason,'source':board['name']})
+                    doc=get_html(url,hosts);body=plain_text(doc);item,reason=parse_board(url,t,body,board['name'])
+                    cross=linked_ustep_deadline(doc,body,hosts)
+                    if cross:
+                        key,d=cross;cross_checks.setdefault(key,[]).append((d,url,board['name']))
+                    if item and not cross:found.append(item)
+                    elif reason=='종료':closed.add(canonical(url))
+                    elif not cross:reviewed.add(canonical(url));review.append({'title':t,'url':url,'reason':reason,'source':board['name']})
                 except Exception as e:errors.append({'source':url,'reason':str(e)[:180]})
         except Exception as e:errors.append({'source':board['url'],'reason':str(e)[:180]})
+    for i in found:
+        for d,url,label in cross_checks.get(canonical(i['url']),[]):
+            deadline_evidence(i,d[1],d[2],label);i['secondarySource']=url
     # No partial outage erases verified records. Update only after at least one genuine verified item.
-    out={'checkedAt':iso(NOW) if any(canonical(i['url']) not in {canonical(x['url']) for x in approvals} for i in found) else old['checkedAt'],'items':merge(old,found,hosts),'sourceHealth':{'checked':successful,'total':1+len(cfg['boards']),'issues':len(errors)}}
+    out={'checkedAt':iso(NOW) if any(canonical(i['url']) not in {canonical(x['url']) for x in approvals} for i in found) else old['checkedAt'],'items':merge(old,found,hosts,closed,reviewed),'sourceHealth':{'checked':successful,'total':1+len(cfg['boards']),'issues':len(errors)}}
     report={'checkedAt':iso(NOW),'successfulSources':successful,'verifiedItems':len(found),'review':review,'errors':errors}
     print(json.dumps({'successfulSources':successful,'verifiedItems':len(found),'reviewCandidates':len(review),'errors':len(errors)},ensure_ascii=False))
     atomic(ROOT/'pending.json',report)

@@ -2,6 +2,10 @@
   "ustep": "https://ustep.ulsan.ac.kr/home/sub/prog-list",
   "boards": [
     {
+      "name": "국제교류처",
+      "url": "https://international.ulsan.ac.kr/international/401"
+    },
+    {
       "name": "미래모빌리티공학부",
       "url": "https://mobility.ulsan.ac.kr/mobility/5882"
     },
