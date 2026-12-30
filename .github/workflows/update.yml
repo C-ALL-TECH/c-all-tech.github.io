@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['index.html', 'board.json', 'approved.json', 'sync.py', 'sources.json', 'requirements.txt']
+    paths: ['index.html', 'board.json', 'approved.json', 'sync.py', 'sources.json', 'requirements.txt', 'test_sync.py', '.github/workflows/update.yml']
 permissions:
   contents: write
   pages: write
@@ -22,10 +22,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Test parsing and safety
-        run: python -m unittest -v test_sync
       - name: Install free scraper dependencies
         run: pip install -r requirements.txt
+      - name: Test parsing and safety
+        run: python -m unittest -v test_sync
       - name: Prepare Chromium for public dynamic listings
         continue-on-error: true
         run: python -m playwright install --with-deps chromium
